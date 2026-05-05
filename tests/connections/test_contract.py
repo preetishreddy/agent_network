@@ -124,3 +124,32 @@ def test_run_certification_passes_when_all_outcomes_match(mock_psycopg2, mock_pr
     outcome = run_certification("conn-001", "suite-uuid-001", test_cases)
 
     assert outcome == "pass"
+
+
+@patch("platform.connections.contract.process_message")
+@patch("platform.connections.contract.psycopg2")
+def test_run_certification_fails_when_outcome_mismatches(mock_psycopg2, mock_process):
+    mock_conn = MagicMock()
+    mock_cursor = MagicMock()
+    mock_psycopg2.connect.return_value = mock_conn
+    mock_conn.__enter__ = MagicMock(return_value=mock_conn)
+    mock_conn.__exit__ = MagicMock(return_value=False)
+    mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cursor)
+    mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+
+    test_cases = [
+        {"description": "Should escalate", "message": {"connection_id": "conn-001", "sender_company_id": "s-001", "envelope": {"action": "approve_order", "parameters": {"amount": 81000}}, "payload": "test"}, "expected_outcome": "escalate"},
+    ]
+    mock_process.return_value = {"outcome": "forward"}
+
+    outcome = run_certification("conn-001", "suite-uuid-001", test_cases)
+
+    assert outcome == "fail"
+
+
+@patch("platform.connections.contract._call_gemini")
+def test_generate_test_cases_raises_on_invalid_json(mock_gemini):
+    mock_gemini.return_value = "{ invalid json"
+
+    with pytest.raises(ValueError, match="Gemini returned invalid JSON for test cases"):
+        generate_test_cases(SAMPLE_CONTRACT, SAMPLE_CARDS)

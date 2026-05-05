@@ -173,16 +173,19 @@ def generate_test_cases(rules: list[dict], cards: dict) -> list[dict]:
         cards=json.dumps(cards, indent=2)
     )
     raw = _call_gemini(prompt)
-    return json.loads(raw)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Gemini returned invalid JSON for test cases: {exc}") from exc
 
 
 def run_certification(connection_id: str, suite_id: str, test_cases: list[dict]) -> str:
     global process_message
 
-    # Lazy import to avoid circular dependency
+    # Lazy import BEFORE loop to allow ImportError to propagate properly
     if process_message is None:
-        from platform.connections.proxy import process_message as _process_message
-        process_message = _process_message
+        from platform.connections.proxy import process_message as _pm
+        process_message = _pm
 
     transcripts = []
     passed = 0
@@ -190,25 +193,30 @@ def run_certification(connection_id: str, suite_id: str, test_cases: list[dict])
     for case in test_cases:
         msg = dict(case["message"])
         msg["connection_id"] = connection_id
-        msg["sender_company_id"] = msg.get("sender_company_id", connection_id)
+        msg["sender_company_id"] = msg.get("sender_company_id", "CERTIFICATION_SENDER_ID")
 
+        error_reason = None
         try:
             result = process_message(msg)
             actual = result.get("outcome", "forward")
-        except Exception as e:
+        except Exception as exc:
             actual = "error"
+            error_reason = str(exc)
 
         expected = case["expected_outcome"]
         match = actual == expected
         if match:
             passed += 1
 
-        transcripts.append({
+        entry = {
             "description": case["description"],
             "expected": expected,
             "actual": actual,
             "pass": match
-        })
+        }
+        if error_reason:
+            entry["reason"] = error_reason
+        transcripts.append(entry)
 
     overall = "pass" if passed == len(test_cases) else "fail"
 
