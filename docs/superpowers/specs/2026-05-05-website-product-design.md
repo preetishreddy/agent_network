@@ -126,10 +126,13 @@ Two sections:
 Shown after both sides accept an invite. Three sequential stages displayed on one page, each unlocking after the previous completes.
 
 ### Stage 1 — Negotiation
-- Both sides' negotiating positions shown side by side
-- Conflicts highlighted in amber: "AcmeCo: escalate above $10,000 — Walmart: escalate above $50,000"
-- For each conflict: a resolve input where a human picks the agreed value
-- "Submit resolutions" button — both sides must resolve before moving to Stage 2
+- Each company sees ONLY their own positions — the other side's positions are never revealed
+- The platform acts as a neutral intermediary: it detects conflicts internally and asks each side to agree on a shared value without exposing what the other side asked for
+- Each conflict shown as: "Your position on `approve_order` threshold is $10,000. Both parties must agree on a shared threshold to proceed. What threshold do you agree to?"
+- For each conflict: a resolve input where the human submits their agreed value
+- If both sides' submitted values are compatible, the conflict resolves automatically
+- If still incompatible, the platform flags it and asks again — no numbers from the other side are shown
+- "Submit resolutions" button — both sides must resolve all conflicts before Stage 2 unlocks
 
 ### Stage 2 — Certification
 - Triggered automatically once conflicts are resolved
