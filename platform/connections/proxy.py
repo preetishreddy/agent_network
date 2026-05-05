@@ -44,6 +44,7 @@ def _db_fetchone(sql: str, params: tuple = ()):
             return cur.fetchone()
 
 
+# used by process_message (Task 10)
 def _db_execute(sql: str, params: tuple = ()):
     with psycopg2.connect(**_CONN) as conn:
         with conn.cursor() as cur:
@@ -56,7 +57,10 @@ def _call_gemini_extract(payload: str) -> dict:
         generation_config=GenerationConfig(response_mime_type="application/json")
     )
     response = model.generate_content(_EXTRACT_PROMPT.format(payload=payload))
-    return json.loads(response.text)
+    try:
+        return json.loads(response.text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Gemini returned invalid JSON for envelope extraction: {exc}") from exc
 
 
 def _call_gemini_semantic(payload: str, parameters: dict, rules: list[dict]) -> dict:
@@ -70,7 +74,10 @@ def _call_gemini_semantic(payload: str, parameters: dict, rules: list[dict]) -> 
         rules=json.dumps(rules)
     )
     response = model.generate_content(prompt)
-    return json.loads(response.text)
+    try:
+        return json.loads(response.text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Gemini returned invalid JSON for semantic check: {exc}") from exc
 
 
 def evaluate_rule(rule: dict, parameters: dict) -> bool:
@@ -92,6 +99,8 @@ def evaluate_rule(rule: dict, parameters: dict) -> bool:
         "==": lambda a, b: a == b,
         "!=": lambda a, b: a != b,
     }
+    if op not in ops:
+        return False
     return ops[op](value, threshold)
 
 
@@ -99,6 +108,8 @@ def resolve_envelope(envelope: dict, payload: str) -> dict:
     if envelope and envelope.get("action") and envelope.get("parameters") is not None:
         return envelope
     extracted = _call_gemini_extract(payload)
+    if not extracted.get("action"):
+        raise ValueError("Gemini could not extract action from payload")
     return extracted
 
 
