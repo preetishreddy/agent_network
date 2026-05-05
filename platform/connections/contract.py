@@ -4,6 +4,9 @@ import psycopg2
 import vertexai
 from vertexai.generative_models import GenerativeModel, GenerationConfig
 
+# Lazy import to avoid circular dependency — proxy doesn't exist yet
+process_message = None
+
 _CONN = {
     "host": "104.198.138.58",
     "user": "postgres",
@@ -40,6 +43,32 @@ Resolved negotiating positions (both sides agreed):
 {positions}
 
 Return ONLY a valid JSON array of rules. No explanation, no markdown, just the JSON array.
+"""
+
+_TEST_CASE_PROMPT = """You are generating certification test cases for an AgentNetwork Capability Contract.
+
+Given the contract rules and both Agent Cards, produce test cases that verify the proxy enforces each rule correctly.
+
+For each rule, produce at least:
+- One message that SHOULD trigger the rule (expected_outcome: "escalate" or "block")
+- One message that should NOT trigger it (expected_outcome: "forward")
+
+Also produce edge cases: missing parameters, partial data, ambiguous payloads.
+
+Contract rules:
+{rules}
+
+Agent Cards:
+{cards}
+
+Return ONLY a valid JSON array. Each item must have:
+- "description": string
+- "message": object with connection_id, sender_company_id, envelope, payload
+- "expected_outcome": one of "forward", "escalate", "block"
+
+The connection_id and sender_company_id in each message should be left as placeholders:
+  "connection_id": "CERTIFICATION_CONNECTION_ID"
+  "sender_company_id": "CERTIFICATION_SENDER_ID"
 """
 
 
@@ -136,3 +165,66 @@ def save_contract(connection_id: str, rules: list[dict]) -> str:
     params = (connection_id, json.dumps(rules), json.dumps([]))
     row = _db_execute(sql, params, fetch=True)
     return str(row[0])
+
+
+def generate_test_cases(rules: list[dict], cards: dict) -> list[dict]:
+    prompt = _TEST_CASE_PROMPT.format(
+        rules=json.dumps(rules, indent=2),
+        cards=json.dumps(cards, indent=2)
+    )
+    raw = _call_gemini(prompt)
+    return json.loads(raw)
+
+
+def run_certification(connection_id: str, suite_id: str, test_cases: list[dict]) -> str:
+    global process_message
+
+    # Lazy import to avoid circular dependency
+    if process_message is None:
+        from platform.connections.proxy import process_message as _process_message
+        process_message = _process_message
+
+    transcripts = []
+    passed = 0
+
+    for case in test_cases:
+        msg = dict(case["message"])
+        msg["connection_id"] = connection_id
+        msg["sender_company_id"] = msg.get("sender_company_id", connection_id)
+
+        try:
+            result = process_message(msg)
+            actual = result.get("outcome", "forward")
+        except Exception as e:
+            actual = "error"
+
+        expected = case["expected_outcome"]
+        match = actual == expected
+        if match:
+            passed += 1
+
+        transcripts.append({
+            "description": case["description"],
+            "expected": expected,
+            "actual": actual,
+            "pass": match
+        })
+
+    overall = "pass" if passed == len(test_cases) else "fail"
+
+    _db_execute(
+        """
+        INSERT INTO certification_runs
+            (connection_id, suite_id, conversation_transcripts, evaluation_scores, overall_outcome)
+        VALUES (%s, %s, %s, %s, %s)
+        """,
+        (
+            connection_id,
+            suite_id,
+            json.dumps(transcripts),
+            json.dumps({"passed": passed, "total": len(test_cases)}),
+            overall
+        )
+    )
+
+    return overall
