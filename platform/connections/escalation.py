@@ -97,3 +97,34 @@ def get_escalation(escalation_id: str) -> dict:
         "trigger_reason": row[5],
         "status": row[6]
     }
+
+
+def _resolve(escalation_id: str, status: str, response: str) -> None:
+    sql = """
+        UPDATE escalations
+        SET status = %s, response = %s,
+            resolution_time = NOW() - created_at
+        WHERE escalation_id = %s
+    """
+    _db_execute(sql, (status, response, escalation_id))
+
+
+def approve_escalation(escalation_id: str) -> dict:
+    esc = get_escalation(escalation_id)
+    _resolve(escalation_id, "approved", "approve")
+    return {"escalation_id": escalation_id, "message_json": esc["message_json"]}
+
+
+def reject_escalation(escalation_id: str) -> None:
+    _resolve(escalation_id, "rejected", "decline")
+
+
+def modify_escalation(escalation_id: str, modified_message: dict) -> dict:
+    sql = """
+        UPDATE escalations
+        SET status = 'modified', response = 'modify',
+            message_json = %s, resolution_time = NOW() - created_at
+        WHERE escalation_id = %s
+    """
+    _db_execute(sql, (json.dumps(modified_message), escalation_id))
+    return {"escalation_id": escalation_id, "message_json": modified_message}
