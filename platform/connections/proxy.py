@@ -3,6 +3,7 @@ import os
 import psycopg2
 import vertexai
 from vertexai.generative_models import GenerativeModel, GenerationConfig
+from platform.connections.escalation import create_escalation
 
 _CONN = {
     "host": "104.198.138.58",
@@ -138,3 +139,126 @@ def check_layer1(sender_company_id: str, envelope: dict) -> dict | None:
         if evaluate_rule(rule, parameters):
             return rule
     return None
+
+
+def check_layer2_deterministic(connection_id: str, envelope: dict) -> dict | None:
+    row = _db_fetchone(
+        "SELECT rules_json FROM capability_contracts WHERE connection_id = %s ORDER BY created_at DESC LIMIT 1",
+        (connection_id,)
+    )
+    if not row or not row[0]:
+        return None
+
+    rules = row[0] if isinstance(row[0], list) else json.loads(row[0])
+    action = envelope.get("action")
+    parameters = envelope.get("parameters", {})
+
+    for rule in rules:
+        if rule.get("action") != action:
+            continue
+        if evaluate_rule(rule, parameters):
+            return rule
+    return None
+
+
+def check_layer2_semantic(connection_id: str, envelope: dict, payload: str) -> dict | None:
+    row = _db_fetchone(
+        "SELECT rules_json FROM capability_contracts WHERE connection_id = %s ORDER BY created_at DESC LIMIT 1",
+        (connection_id,)
+    )
+    if not row or not row[0]:
+        return None
+
+    rules = row[0] if isinstance(row[0], list) else json.loads(row[0])
+    action = envelope.get("action")
+    action_rules = [r for r in rules if r.get("action") == action]
+
+    if not action_rules:
+        return None
+
+    result = _call_gemini_semantic(payload, envelope.get("parameters", {}), action_rules)
+    if result.get("violated") and result.get("rule_index") is not None:
+        idx = result["rule_index"]
+        if 0 <= idx < len(action_rules):
+            return action_rules[idx]
+    return None
+
+
+def _log_security_event(connection_id: str, event_type: str, reasons: dict) -> None:
+    _db_execute(
+        "INSERT INTO security_events (connection_id, event_type, reasons) VALUES (%s, %s, %s)",
+        (connection_id, event_type, json.dumps(reasons))
+    )
+
+
+def _forward_message(endpoint: str, message: dict) -> dict:
+    import vertexai
+    from vertexai.preview import reasoning_engines
+    vertexai.init(project="agent-network-495215", location="us-central1")
+    agent = reasoning_engines.ReasoningEngine(endpoint)
+    payload = message.get("payload", "")
+    response = agent.query(input=payload)
+    return {"response": response}
+
+
+def process_message(message: dict) -> dict:
+    connection_id = message["connection_id"]
+    sender_company_id = message["sender_company_id"]
+    envelope = message.get("envelope", {})
+    payload = message.get("payload", "")
+
+    row = _db_fetchone(
+        """SELECT c.status, c.data_retention_mode, c.company_b_id, cb.agent_endpoint
+           FROM connections c JOIN companies cb ON c.company_b_id = cb.company_id
+           WHERE c.connection_id = %s""",
+        (connection_id,)
+    )
+    if not row or row[0] != "active":
+        raise ValueError(f"Connection {connection_id} is not active")
+
+    receiver_endpoint = row[3]
+
+    envelope = resolve_envelope(envelope, payload)
+    action = envelope.get("action")
+
+    # Unknown action — block and escalate
+    contract_row = _db_fetchone(
+        "SELECT rules_json FROM capability_contracts WHERE connection_id = %s ORDER BY created_at DESC LIMIT 1",
+        (connection_id,)
+    )
+    if contract_row and contract_row[0]:
+        contract_rules = contract_row[0] if isinstance(contract_row[0], list) else json.loads(contract_row[0])
+        known_actions = {r["action"] for r in contract_rules}
+        if action not in known_actions:
+            esc_id = create_escalation(connection_id, sender_company_id, message, "out_of_scope",
+                                       {"action": action, "trigger": "block", "reason": "unknown action"})
+            _log_security_event(connection_id, "blocked_message", {"action": action, "reason": "out_of_scope"})
+            return {"outcome": "block", "escalation_id": esc_id, "reason": "Unknown action not in contract"}
+
+    # Layer 1: sender internal policies
+    layer1_violation = check_layer1(sender_company_id, envelope)
+    if layer1_violation:
+        _log_security_event(connection_id, "blocked_message", {"rule": layer1_violation})
+        return {"outcome": "block", "reason": "Internal policy violation", "rule": layer1_violation}
+
+    # Layer 2 deterministic
+    layer2_det = check_layer2_deterministic(connection_id, envelope)
+    if layer2_det:
+        if layer2_det["trigger"] == "block":
+            _log_security_event(connection_id, "blocked_message", {"rule": layer2_det})
+            return {"outcome": "block", "reason": "Contract exclusion violation", "rule": layer2_det}
+        esc_id = create_escalation(connection_id, sender_company_id, message, "threshold_breach", layer2_det)
+        return {"outcome": "escalate", "escalation_id": esc_id}
+
+    # Layer 2 semantic
+    layer2_sem = check_layer2_semantic(connection_id, envelope, payload)
+    if layer2_sem:
+        if layer2_sem["trigger"] == "block":
+            _log_security_event(connection_id, "blocked_message", {"rule": layer2_sem})
+            return {"outcome": "block", "reason": "Contract exclusion violation (semantic)", "rule": layer2_sem}
+        esc_id = create_escalation(connection_id, sender_company_id, message, "threshold_breach", layer2_sem)
+        return {"outcome": "escalate", "escalation_id": esc_id}
+
+    # All checks passed — forward
+    response = _forward_message(receiver_endpoint, message)
+    return {"outcome": "forward", "response": response}
