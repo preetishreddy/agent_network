@@ -32,10 +32,12 @@ def _publish_escalation(escalation_id: str, summary: str) -> None:
     publisher.publish(_ESCALATION_TOPIC, data)
 
 
-def _db_execute(sql: str, params: tuple = (), fetch: bool = False):
+def _db_execute(sql: str, params: tuple = (), fetch: bool = False, check_rowcount: bool = False):
     with psycopg2.connect(**_CONN) as conn:
         with conn.cursor() as cur:
             cur.execute(sql, params)
+            if check_rowcount and cur.rowcount == 0:
+                raise ValueError("No rows affected")
             if fetch:
                 return cur.fetchone()
 
@@ -99,18 +101,29 @@ def get_escalation(escalation_id: str) -> dict:
     }
 
 
-def _resolve(escalation_id: str, status: str, response: str) -> None:
-    sql = """
-        UPDATE escalations
-        SET status = %s, response = %s,
-            resolution_time = NOW() - created_at
-        WHERE escalation_id = %s
-    """
-    _db_execute(sql, (status, response, escalation_id))
+def _resolve(escalation_id: str, status: str, response: str, message_json: dict = None) -> None:
+    if message_json is not None:
+        sql = """
+            UPDATE escalations
+            SET status = %s, response = %s,
+                message_json = %s, resolution_time = NOW() - created_at
+            WHERE escalation_id = %s AND status = 'pending'
+        """
+        _db_execute(sql, (status, response, json.dumps(message_json), escalation_id), check_rowcount=True)
+    else:
+        sql = """
+            UPDATE escalations
+            SET status = %s, response = %s,
+                resolution_time = NOW() - created_at
+            WHERE escalation_id = %s AND status = 'pending'
+        """
+        _db_execute(sql, (status, response, escalation_id), check_rowcount=True)
 
 
 def approve_escalation(escalation_id: str) -> dict:
     esc = get_escalation(escalation_id)
+    if esc["status"] != "pending":
+        raise ValueError(f"Escalation {escalation_id} is already {esc['status']}")
     _resolve(escalation_id, "approved", "approve")
     return {"escalation_id": escalation_id, "message_json": esc["message_json"]}
 
@@ -120,11 +133,5 @@ def reject_escalation(escalation_id: str) -> None:
 
 
 def modify_escalation(escalation_id: str, modified_message: dict) -> dict:
-    sql = """
-        UPDATE escalations
-        SET status = 'modified', response = 'modify',
-            message_json = %s, resolution_time = NOW() - created_at
-        WHERE escalation_id = %s
-    """
-    _db_execute(sql, (json.dumps(modified_message), escalation_id))
+    _resolve(escalation_id, "modified", "modify", message_json=modified_message)
     return {"escalation_id": escalation_id, "message_json": modified_message}
