@@ -57,8 +57,11 @@ def accept(connection_id: str):
 
 
 @app.get("/connections/{connection_id}/conflicts")
-def conflicts(connection_id: str):
-    return {"conflicts": get_conflicts(connection_id)}
+def conflicts(connection_id: str, company_id: str):
+    try:
+        return {"conflicts": get_conflicts(connection_id, company_id)}
+    except ValueError as e:
+        raise HTTPException(status_code=403, detail=str(e))
 
 
 @app.post("/connections/{connection_id}/resolve")

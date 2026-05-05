@@ -76,10 +76,10 @@ def activate_connection(connection_id: str) -> None:
     _db_execute(sql, ("active", connection_id))
 
 
-def get_conflicts(connection_id: str) -> list[dict]:
+def get_conflicts(connection_id: str, requesting_company_id: str) -> list[dict]:
     sql = """
         SELECT
-            c.connection_id, c.company_a_id, c.company_b_id, c.status, c.agreed_scope,
+            c.company_a_id, c.company_b_id, c.agreed_scope,
             ca.negotiating_positions, cb.negotiating_positions
         FROM connections c
         JOIN companies ca ON c.company_a_id = ca.company_id
@@ -91,17 +91,24 @@ def get_conflicts(connection_id: str) -> list[dict]:
         raise ValueError(f"Connection {connection_id} not found")
 
     row = rows[0]
-    agreed_scope = row[4] or {}
-    pos_a = row[5] or {}
-    pos_b = row[6] or {}
+    company_a_id, company_b_id = str(row[0]), str(row[1])
+    agreed_scope = row[2] or {}
+    pos_a = row[3] or {}
+    pos_b = row[4] or {}
 
-    # Parse JSON strings if needed
+    if requesting_company_id not in (company_a_id, company_b_id):
+        raise ValueError(f"Company {requesting_company_id} is not part of connection {connection_id}")
+
     if isinstance(agreed_scope, str):
         agreed_scope = json.loads(agreed_scope)
     if isinstance(pos_a, str):
         pos_a = json.loads(pos_a)
     if isinstance(pos_b, str):
         pos_b = json.loads(pos_b)
+
+    # Determine which side is the requester
+    my_positions = pos_a if requesting_company_id == company_a_id else pos_b
+    other_positions = pos_b if requesting_company_id == company_a_id else pos_a
 
     resolved = agreed_scope.get("resolved_positions", {})
     conflicts = []
@@ -110,16 +117,33 @@ def get_conflicts(connection_id: str) -> list[dict]:
     for cap in all_capabilities:
         if cap in resolved:
             continue
-        a = pos_a.get(cap, {})
-        b = pos_b.get(cap, {})
-        if a != b:
+        my_pos = my_positions.get(cap, {})
+        other_pos = other_positions.get(cap, {})
+        if my_pos != other_pos:
+            # Only return the requesting company's own position — never the other side's
             conflicts.append({
                 "capability": cap,
-                "company_a_position": a,
-                "company_b_position": b
+                "your_position": my_pos
             })
 
     return conflicts
+
+
+def _count_unresolved_conflicts(connection_id: str, agreed_scope: dict) -> int:
+    rows = _db_fetchall(
+        "SELECT ca.negotiating_positions, cb.negotiating_positions FROM connections c JOIN companies ca ON c.company_a_id = ca.company_id JOIN companies cb ON c.company_b_id = cb.company_id WHERE c.connection_id = %s",
+        (connection_id,)
+    )
+    if not rows:
+        return 0
+    pos_a = rows[0][0] or {}
+    pos_b = rows[0][1] or {}
+    if isinstance(pos_a, str):
+        pos_a = json.loads(pos_a)
+    if isinstance(pos_b, str):
+        pos_b = json.loads(pos_b)
+    resolved = agreed_scope.get("resolved_positions", {})
+    return sum(1 for cap in set(pos_a) | set(pos_b) if cap not in resolved and pos_a.get(cap) != pos_b.get(cap))
 
 
 def resolve_conflict(connection_id: str, capability: str, field: str, agreed_value: str) -> None:
@@ -140,8 +164,8 @@ def resolve_conflict(connection_id: str, capability: str, field: str, agreed_val
     resolved[capability][field] = agreed_value
     agreed_scope["resolved_positions"] = resolved
 
-    remaining = get_conflicts(connection_id)
-    new_status = "contracting" if len(remaining) == 0 else "negotiating"
+    remaining = _count_unresolved_conflicts(connection_id, agreed_scope)
+    new_status = "contracting" if remaining == 0 else "negotiating"
 
     _db_execute(
         "UPDATE connections SET agreed_scope = %s, status = %s, updated_at = NOW() WHERE connection_id = %s",
