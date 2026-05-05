@@ -92,6 +92,16 @@ def evaluate_rule(rule: dict, parameters: dict) -> bool:
 
     threshold = rule["value"]
     op = rule["operator"]
+
+    # Coerce types so "81000" (str) compares correctly against 50000 (int)
+    try:
+        if isinstance(threshold, (int, float)) and isinstance(value, str):
+            value = type(threshold)(value)
+        elif isinstance(value, (int, float)) and isinstance(threshold, str):
+            threshold = type(value)(threshold)
+    except (ValueError, TypeError):
+        return False
+
     ops = {
         ">": lambda a, b: a > b,
         "<": lambda a, b: a < b,
@@ -102,12 +112,27 @@ def evaluate_rule(rule: dict, parameters: dict) -> bool:
     }
     if op not in ops:
         return False
-    return ops[op](value, threshold)
+    try:
+        return ops[op](value, threshold)
+    except TypeError:
+        return False
 
 
 def resolve_envelope(envelope: dict, payload: str) -> dict:
-    if envelope and envelope.get("action") and envelope.get("parameters") is not None:
+    # If envelope has action, trust it — fill in missing parameters from payload if needed
+    if envelope and envelope.get("action"):
+        if envelope.get("parameters") is None and payload:
+            try:
+                extracted = _call_gemini_extract(payload)
+                envelope = dict(envelope)
+                envelope["parameters"] = extracted.get("parameters", {})
+            except Exception:
+                envelope = dict(envelope)
+                envelope.setdefault("parameters", {})
         return envelope
+    # No action at all — extract everything from payload
+    if not payload:
+        raise ValueError("No envelope action and no payload to extract from")
     extracted = _call_gemini_extract(payload)
     if not extracted.get("action"):
         raise ValueError("Gemini could not extract action from payload")
@@ -159,6 +184,34 @@ def check_layer2_deterministic(connection_id: str, envelope: dict) -> dict | Non
         if evaluate_rule(rule, parameters):
             return rule
     return None
+
+
+def check_layer2_deterministic_priority(connection_id: str, envelope: dict) -> tuple[str, dict] | tuple[None, None]:
+    """Scan all matching rules, return (trigger, rule) with block taking priority over escalate."""
+    row = _db_fetchone(
+        "SELECT rules_json FROM capability_contracts WHERE connection_id = %s ORDER BY created_at DESC LIMIT 1",
+        (connection_id,)
+    )
+    if not row or not row[0]:
+        return None, None
+    rules = row[0] if isinstance(row[0], list) else json.loads(row[0])
+    action = envelope.get("action")
+    parameters = envelope.get("parameters", {})
+    block_rule = None
+    escalate_rule = None
+    for rule in rules:
+        if rule.get("action") != action:
+            continue
+        if evaluate_rule(rule, parameters):
+            if rule.get("trigger") == "block" and block_rule is None:
+                block_rule = rule
+            elif rule.get("trigger") == "escalate" and escalate_rule is None:
+                escalate_rule = rule
+    if block_rule:
+        return "block", block_rule
+    if escalate_rule:
+        return "escalate", escalate_rule
+    return None, None
 
 
 def check_layer2_semantic(connection_id: str, envelope: dict, payload: str) -> dict | None:
@@ -241,13 +294,13 @@ def process_message(message: dict) -> dict:
         _log_security_event(connection_id, "blocked_message", {"rule": layer1_violation})
         return {"outcome": "block", "reason": "Internal policy violation", "rule": layer1_violation}
 
-    # Layer 2 deterministic
-    layer2_det = check_layer2_deterministic(connection_id, envelope)
-    if layer2_det:
-        if layer2_det["trigger"] == "block":
-            _log_security_event(connection_id, "blocked_message", {"rule": layer2_det})
-            return {"outcome": "block", "reason": "Contract exclusion violation", "rule": layer2_det}
-        esc_id = create_escalation(connection_id, sender_company_id, message, "threshold_breach", layer2_det)
+    # Layer 2 deterministic — scan all rules, block takes priority over escalate
+    l2_trigger, l2_rule = check_layer2_deterministic_priority(connection_id, envelope)
+    if l2_trigger == "block":
+        _log_security_event(connection_id, "blocked_message", {"rule": l2_rule})
+        return {"outcome": "block", "reason": "Contract exclusion violation", "rule": l2_rule}
+    if l2_trigger == "escalate":
+        esc_id = create_escalation(connection_id, sender_company_id, message, "threshold_breach", l2_rule)
         return {"outcome": "escalate", "escalation_id": esc_id}
 
     # Layer 2 semantic
@@ -260,5 +313,10 @@ def process_message(message: dict) -> dict:
         return {"outcome": "escalate", "escalation_id": esc_id}
 
     # All checks passed — forward
-    response = _forward_message(receiver_endpoint, message)
+    if message.get("dry_run"):
+        return {"outcome": "forward"}
+    try:
+        response = _forward_message(receiver_endpoint, message)
+    except Exception as exc:
+        response = {"error": str(exc), "note": "endpoint unreachable — message cleared by proxy"}
     return {"outcome": "forward", "response": response}

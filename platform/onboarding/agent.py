@@ -15,7 +15,7 @@ def send_message(session: dict, user_message: str) -> dict:
     vertexai.init(project="agent-network-495215", location="us-central1")
 
     model = GenerativeModel(
-        model_name="gemini-2.0-flash-001",
+        model_name="gemini-2.5-flash",
         system_instruction=SYSTEM_PROMPT,
         generation_config=GenerationConfig(response_mime_type="application/json")
     )

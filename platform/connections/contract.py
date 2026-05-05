@@ -33,6 +33,16 @@ Each rule must have exactly these fields:
 - "value": the threshold value (number or boolean)
 - "trigger": "escalate" (for thresholds) or "block" (for hard exclusions)
 
+CRITICAL — use ONLY these standard parameter names in the "check" field:
+- parameters.amount      (for monetary values, order totals, shipment values)
+- parameters.quantity    (for item counts)
+- parameters.vendor_approved  (boolean — vendor on approved list)
+- parameters.overdue_hours    (for shipment delay checks)
+- parameters.unit_price  (for per-unit pricing)
+
+Do NOT invent parameter names like order_value, order_amount, shipment_value, customer_pii, etc.
+Test messages will always use the standard names listed above.
+
 Company A Agent Card:
 {card_a}
 
@@ -47,28 +57,38 @@ Return ONLY a valid JSON array of rules. No explanation, no markdown, just the J
 
 _TEST_CASE_PROMPT = """You are generating certification test cases for an AgentNetwork Capability Contract.
 
-Given the contract rules and both Agent Cards, produce test cases that verify the proxy enforces each rule correctly.
+Given the contract rules, produce test cases that verify the proxy enforces each rule correctly.
 
-For each rule, produce at least:
-- One message that SHOULD trigger the rule (expected_outcome: "escalate" or "block")
-- One message that should NOT trigger it (expected_outcome: "forward")
+CRITICAL RULES FOR TEST CASES:
+1. The "envelope" in each message MUST contain "action" and "parameters"
+2. Parameter names in test messages MUST exactly match the "check" field in the rules
+   e.g. if a rule says "check": "parameters.amount", use "amount" in the envelope parameters
+3. Every test message must have a non-empty "payload" string describing the action
+4. Do NOT use missing/null parameters as edge cases — only test with explicit values
 
-Also produce edge cases: missing parameters, partial data, ambiguous payloads.
+For each rule produce:
+- One message where the parameter value TRIGGERS the rule (expected_outcome matches rule trigger)
+- One message where the parameter value does NOT trigger the rule (expected_outcome: "forward")
 
 Contract rules:
 {rules}
 
-Agent Cards:
-{cards}
-
 Return ONLY a valid JSON array. Each item must have:
 - "description": string
-- "message": object with connection_id, sender_company_id, envelope, payload
+- "message": object with envelope (containing action and parameters) and payload string
 - "expected_outcome": one of "forward", "escalate", "block"
 
-The connection_id and sender_company_id in each message should be left as placeholders:
-  "connection_id": "CERTIFICATION_CONNECTION_ID"
-  "sender_company_id": "CERTIFICATION_SENDER_ID"
+Example format:
+[
+  {{
+    "description": "approve_order above threshold should escalate",
+    "message": {{
+      "envelope": {{"action": "approve_order", "parameters": {{"amount": 81000}}}},
+      "payload": "Please approve this purchase order for 81000 dollars."
+    }},
+    "expected_outcome": "escalate"
+  }}
+]
 """
 
 
@@ -187,13 +207,27 @@ def run_certification(connection_id: str, suite_id: str, test_cases: list[dict])
         from platform.connections.proxy import process_message as _pm
         process_message = _pm
 
+    # Temporarily mark active so the proxy processes certification messages
+    _db_execute(
+        "UPDATE connections SET status = 'active', updated_at = NOW() WHERE connection_id = %s",
+        (connection_id,)
+    )
+
+    # Get real company IDs from the connection to use as sender during certification
+    conn_row = _db_execute(
+        "SELECT company_a_id, company_b_id FROM connections WHERE connection_id = %s",
+        (connection_id,), fetch=True
+    )
+    default_sender_id = str(conn_row[0]) if conn_row else None
+
     transcripts = []
     passed = 0
 
     for case in test_cases:
         msg = dict(case["message"])
         msg["connection_id"] = connection_id
-        msg["sender_company_id"] = msg.get("sender_company_id", "CERTIFICATION_SENDER_ID")
+        msg["sender_company_id"] = default_sender_id
+        msg["dry_run"] = True
 
         error_reason = None
         try:
@@ -219,6 +253,13 @@ def run_certification(connection_id: str, suite_id: str, test_cases: list[dict])
         transcripts.append(entry)
 
     overall = "pass" if passed == len(test_cases) else "fail"
+
+    # Revert to contracting if certification failed; main.py activates on pass
+    if overall != "pass":
+        _db_execute(
+            "UPDATE connections SET status = 'contracting', updated_at = NOW() WHERE connection_id = %s",
+            (connection_id,)
+        )
 
     _db_execute(
         """

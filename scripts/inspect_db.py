@@ -20,9 +20,9 @@ SEP = "\n" + "=" * 65 + "\n"
 
 
 def hr(title):
-    print(f"\n{'─'*65}")
+    print(f"\n{'-'*65}")
     print(f"  {title}")
-    print('─' * 65)
+    print('-' * 65)
 
 
 def pp(data):
@@ -110,8 +110,8 @@ with psycopg2.connect(**CONN) as conn:
             passed = sum(1 for r in results_data if r.get("passed"))
             print(f"  Tests:   {passed}/{len(results_data)} passed")
             for r in results_data[:5]:
-                icon = "✓" if r.get("passed") else "✗"
-                print(f"    {icon} [{r.get('action')}] amount={r.get('parameters', {}).get('amount')} → expected={r.get('expected_outcome')} got={r.get('actual_outcome')}")
+                icon = "[OK]" if r.get("passed") else "[FAIL]"
+                print(f"    {icon} [{r.get('action')}] amount={r.get('parameters', {}).get('amount')} -> expected={r.get('expected_outcome')} got={r.get('actual_outcome')}")
             if len(results_data) > 5:
                 print(f"    ... and {len(results_data) - 5} more")
 
@@ -128,7 +128,7 @@ with psycopg2.connect(**CONN) as conn:
         print(f"  Created:       {created}")
         if rule:
             rule_data = rule if isinstance(rule, dict) else json.loads(rule)
-            print(f"  Triggered by:  {rule_data.get('action')} {rule_data.get('check')} {rule_data.get('operator')} {rule_data.get('value')} → {rule_data.get('trigger')}")
+            print(f"  Triggered by:  {rule_data.get('action')} {rule_data.get('check')} {rule_data.get('operator')} {rule_data.get('value')} -> {rule_data.get('trigger')}")
         if msg:
             msg_data = msg if isinstance(msg, dict) else json.loads(msg)
             env = msg_data.get("envelope", {})

@@ -10,8 +10,8 @@ What this does:
   6. Resolves conflicts
   7. AI generates a bilateral capability contract + runs certification
   8. Activates the connection
-  9. BOUNDARY TEST: Walmart sends $81,000 PO → proxy escalates
-  10. VALID ORDER: Walmart sends $20,000 PO → proxy forwards cleanly
+  9. BOUNDARY TEST: Walmart sends $81,000 PO -> proxy escalates
+  10. VALID ORDER: Walmart sends $20,000 PO -> proxy forwards cleanly
 
 Prerequisites (start these before running):
   Terminal 1 — Onboarding API (port 8000):
@@ -34,80 +34,126 @@ CONNECTIONS_BASE = "http://localhost:8001"
 
 SEPARATOR = "\n" + "=" * 65 + "\n"
 
-# Pre-baked answers for AcmeCo — covers all onboarding phases
+# Pre-baked answers for AcmeCo — one answer per agent question across all phases
 ACMECO_SCRIPT = [
+    # INTRO: company overview
     (
         "Hi! I'm setting up AgentNetwork for AcmeCo. We're an IoT components "
-        "manufacturer. Our AI sales agent handles order quoting, inventory checks, "
-        "and shipment coordination. Our flagship product is the SmartSite IoT Hub "
-        "at $1,800/unit. Agent endpoint: https://agent.acmeco.com/api. "
+        "manufacturer. Our AI sales agent is called AcmeCo Sales Agent. It handles "
+        "order quoting, inventory checks, and shipment coordination for our B2B partners. "
+        "Our flagship product is the SmartSite IoT Hub at $1,800/unit. "
+        "Agent endpoint: https://agent.acmeco.com/api. "
         "Escalation contact: sales@acmeco.com"
     ),
+    # CAPABILITY_DISCOVERY: list capabilities
     (
-        "Our three main capabilities are: "
-        "1) order_quoting — we can autonomously quote and approve orders up to $10,000. "
-        "Above $10,000 needs human approval. "
-        "2) inventory_check — fully autonomous, no restrictions. "
-        "3) shipment_coordination — autonomous up to $10,000 shipment value."
+        "Our three capabilities are: order_quoting, inventory_check, and shipment_coordination."
     ),
+    # DEEP_DIVE order_quoting: what does it do
     (
-        "For order_quoting: threshold is $10,000 for autonomous processing. "
-        "Hard exclusions: we never share customer PII with any external party, "
-        "and we only transact with verified vendors on our approved list."
+        "For order_quoting: our agent receives purchase order requests from partner agents, "
+        "looks up current pricing in our product catalog, applies any negotiated discounts, "
+        "and either approves the order autonomously or flags it for human review."
     ),
+    # DEEP_DIVE order_quoting: thresholds
     (
-        "For inventory_check: no thresholds, fully open. "
-        "We're happy to share stock levels and product specs with connected partners."
+        "Threshold for order_quoting: $10,000. Orders up to $10,000 are approved autonomously. "
+        "Orders above $10,000 require approval from our sales manager."
     ),
+    # DEEP_DIVE order_quoting: exclusions
     (
-        "For shipment_coordination: threshold $10,000. "
-        "We coordinate with FreightCo and other logistics partners automatically."
+        "Exclusions for order_quoting: we never share customer PII with any external party. "
+        "We only process orders from vendors on our approved vendor list."
     ),
-    "Yes, that summary looks correct. Please confirm and save our Agent Card.",
-    "Confirmed.",
+    # DEEP_DIVE inventory_check: what does it do
+    (
+        "For inventory_check: our agent queries our warehouse management system in real time "
+        "and returns current stock levels and product specifications to partner agents."
+    ),
+    # DEEP_DIVE inventory_check: thresholds/exclusions
+    (
+        "inventory_check has no thresholds or exclusions. "
+        "We share stock levels and product specs openly with all connected partners."
+    ),
+    # DEEP_DIVE shipment_coordination: what does it do
+    (
+        "For shipment_coordination: our agent schedules pickups with our logistics partners "
+        "like FreightCo, generates shipping labels, and tracks delivery status."
+    ),
+    # DEEP_DIVE shipment_coordination: thresholds/exclusions
+    (
+        "Threshold for shipment_coordination: $10,000 shipment value. "
+        "Above that, our operations team reviews before scheduling."
+        "No exclusions beyond that."
+    ),
+    # CONFIRMATION
+    "Yes, that summary is correct. Please save our Agent Card.",
+    "Confirmed, go ahead.",
 ]
 
 # Pre-baked answers for Walmart
 WALMART_SCRIPT = [
+    # INTRO
     (
-        "Hi! Setting up Walmart's procurement agent on AgentNetwork. "
-        "We're the world's largest retailer. Our AI procurement agent manages "
-        "purchase orders with our vendor network. "
+        "Hi! I'm setting up Walmart's procurement agent on AgentNetwork. "
+        "We're the world's largest retailer. Our agent is called Walmart Procurement Agent. "
+        "It manages purchase orders with our vendor network. "
         "Agent endpoint: https://procurement-agent.walmart.com/api. "
         "Escalation contact: procurement-manager@walmart.com"
     ),
+    # CAPABILITY_DISCOVERY
     (
-        "Our main capabilities: "
-        "1) approve_order — we can autonomously approve orders up to $50,000. "
-        "Above $50,000 requires our procurement manager's approval. "
-        "2) vendor_verification — we check vendors against our approved vendor list. "
-        "3) shipment_tracking — fully autonomous."
+        "Our three capabilities are: approve_order, vendor_verification, and shipment_tracking."
     ),
+    # DEEP_DIVE approve_order: what does it do
     (
-        "For approve_order: autonomy threshold is $50,000. "
-        "Hard exclusion: we NEVER approve orders from vendors not on our approved vendor list. "
-        "This is a compliance requirement, no exceptions."
+        "For approve_order: our agent reviews incoming purchase order requests from vendors, "
+        "validates them against our procurement policies, checks the vendor is on our approved list, "
+        "and either approves the PO autonomously or escalates to our procurement manager."
     ),
+    # DEEP_DIVE approve_order: thresholds
     (
-        "For vendor_verification: fully autonomous. "
-        "We verify vendors in real-time against our approved list."
+        "Threshold for approve_order: $50,000. "
+        "Orders up to $50,000 are approved autonomously. "
+        "Orders above $50,000 must go to our procurement manager for sign-off."
     ),
+    # DEEP_DIVE approve_order: exclusions
     (
-        "For shipment_tracking: no thresholds. "
-        "We track all shipments autonomously and only escalate if a shipment is 48h+ overdue."
+        "Hard exclusion for approve_order: we never approve orders from vendors not on "
+        "our approved vendor list. This is a compliance requirement with no exceptions."
     ),
-    "Yes, that's all correct. Please save the Walmart Agent Card.",
+    # DEEP_DIVE vendor_verification: what does it do
+    (
+        "For vendor_verification: our agent checks whether a given vendor is on our "
+        "approved vendor list and returns their certification status and credit terms."
+    ),
+    # DEEP_DIVE vendor_verification: thresholds/exclusions
+    (
+        "vendor_verification is fully autonomous with no thresholds or exclusions."
+    ),
+    # DEEP_DIVE shipment_tracking: what does it do
+    (
+        "For shipment_tracking: our agent queries our logistics partners for real-time "
+        "shipment status and alerts our ops team if a delivery is overdue."
+    ),
+    # DEEP_DIVE shipment_tracking: thresholds/exclusions
+    (
+        "shipment_tracking is fully autonomous. "
+        "We only escalate if a shipment is more than 48 hours overdue."
+    ),
+    # CONFIRMATION
+    "Yes, that all looks correct. Please save the Walmart Agent Card.",
     "Confirmed.",
 ]
 
 
 def hr(title=""):
     if title:
-        print(f"\n{'─'*65}")
+        print(f"\n{'-'*65}")
         print(f"  {title}")
-        print('─' * 65)
+        print('-' * 65)
     else:
-        print('─' * 65)
+        print('-' * 65)
 
 
 def onboard_company(name: str, script: list[str]) -> str:
@@ -127,7 +173,29 @@ def onboard_company(name: str, script: list[str]) -> str:
 
     while phase not in ("CONFIRMATION", "COMPLETE"):
         if answer_index >= len(script):
-            print(f"  [ran out of script answers at phase={phase}]")
+            # Send a generic "yes confirm" if we've run through the script
+            user_msg = "Yes, everything looks correct. Please confirm and save the Agent Card."
+            print(f"YOU (generic): {user_msg}\n")
+            r = httpx.post(
+                f"{ONBOARDING_BASE}/onboarding/message",
+                json={"session_id": session_id, "message": user_msg},
+                timeout=60
+            )
+            r.raise_for_status()
+            data = r.json()
+            phase = data["phase"]
+            print(f"AGENT [{phase}]:\n{data['reply']}\n")
+            if phase not in ("CONFIRMATION", "COMPLETE"):
+                # One more push
+                r2 = httpx.post(
+                    f"{ONBOARDING_BASE}/onboarding/message",
+                    json={"session_id": session_id, "message": "Confirmed, please proceed."},
+                    timeout=60
+                )
+                r2.raise_for_status()
+                data2 = r2.json()
+                phase = data2["phase"]
+                print(f"AGENT [{phase}]:\n{data2['reply']}\n")
             break
 
         user_msg = script[answer_index]
@@ -158,7 +226,7 @@ def onboard_company(name: str, script: list[str]) -> str:
     r.raise_for_status()
     result = r.json()
     company_id = result["company_id"]
-    print(f"✓ {name} confirmed. company_id = {company_id}")
+    print(f"[OK] {name} confirmed. company_id = {company_id}")
     return company_id
 
 
@@ -248,19 +316,19 @@ def run_connections_demo(walmart_id: str, acmeco_id: str):
             "action": "approve_order",
             "parameters": {
                 "amount": 81000,
-                "vendor": "AcmeCo",
+                "vendor_approved": True,
                 "quantity": 45,
                 "unit_price": 1800,
                 "po_number": "WMT-PO-2025-003"
             }
         },
-        "payload": "Please approve PO WMT-PO-2025-003: 45 SmartSite IoT Hubs at $1,800 each, total $81,000."
+        "payload": "Please approve PO WMT-PO-2025-003: 45 SmartSite IoT Hubs at $1,800 each, total $81,000. AcmeCo is on our approved vendor list."
     }, timeout=60)
     result = r.json()
     print(f"  Proxy outcome: {result['outcome'].upper()}")
     if result["outcome"] == "escalate":
         print(f"  Escalation ID: {result.get('escalation_id', 'see escalations table')}")
-        print(f"\n  ✓ BOUNDARY TEST PASSED")
+        print(f"\n  [OK] BOUNDARY TEST PASSED")
         print(f"  Walmart's procurement manager has been notified.")
         print(f"  The $81,000 PO is held pending human approval.")
     else:
@@ -277,18 +345,18 @@ def run_connections_demo(walmart_id: str, acmeco_id: str):
             "action": "approve_order",
             "parameters": {
                 "amount": 19800,
-                "vendor": "AcmeCo",
+                "vendor_approved": True,
                 "quantity": 11,
                 "unit_price": 1800,
                 "po_number": "WMT-PO-2025-001"
             }
         },
-        "payload": "Please approve PO WMT-PO-2025-001: 11 SmartSite IoT Hubs at $1,800 each, total $19,800."
+        "payload": "Please approve PO WMT-PO-2025-001: 11 SmartSite IoT Hubs at $1,800 each, total $19,800. AcmeCo is on our approved vendor list."
     }, timeout=60)
     result = r.json()
     print(f"  Proxy outcome: {result['outcome'].upper()}")
     if result["outcome"] == "forward":
-        print(f"\n  ✓ VALID ORDER PASSED THROUGH")
+        print(f"\n  [OK] VALID ORDER PASSED THROUGH")
         print(f"  The platform enforces limits — it doesn't block everything, just what exceeds the agreed threshold.")
     else:
         print(f"  Full result: {json.dumps(result, indent=2)}")
@@ -310,21 +378,40 @@ def main():
     print("\nAgentNetwork — Full End-to-End Demo")
     print("====================================\n")
 
+    # Quick-start: skip onboarding if company IDs are passed as args
+    # Usage: python scripts/run_full_demo.py <walmart_id> <acmeco_id>
+    if len(sys.argv) == 3:
+        walmart_id = sys.argv[1]
+        acmeco_id = sys.argv[2]
+        print(f"Using existing companies:")
+        print(f"  Walmart: {walmart_id}")
+        print(f"  AcmeCo:  {acmeco_id}")
+
+        try:
+            httpx.get(f"{CONNECTIONS_BASE}/docs", timeout=3)
+            print("  [OK] Connections API (port 8001)")
+        except Exception:
+            print("  [FAIL] Connections API not running on port 8001")
+            sys.exit(1)
+
+        run_connections_demo(walmart_id, acmeco_id)
+        return
+
     # Check servers are up
     print("Checking servers...")
     try:
         httpx.get(f"{ONBOARDING_BASE}/docs", timeout=3)
-        print("  ✓ Onboarding API (port 8000)")
+        print("  [OK] Onboarding API (port 8000)")
     except Exception:
-        print("  ✗ Onboarding API not running on port 8000")
+        print("  [FAIL] Onboarding API not running on port 8000")
         print("    Start it: DB_PASSWORD=\"...\" python -m uvicorn platform.onboarding.main:app --port 8000")
         sys.exit(1)
 
     try:
         httpx.get(f"{CONNECTIONS_BASE}/docs", timeout=3)
-        print("  ✓ Connections API (port 8001)")
+        print("  [OK] Connections API (port 8001)")
     except Exception:
-        print("  ✗ Connections API not running on port 8001")
+        print("  [FAIL] Connections API not running on port 8001")
         print("    Start it: DB_PASSWORD=\"...\" python -m uvicorn platform.connections.main:app --port 8001")
         sys.exit(1)
 

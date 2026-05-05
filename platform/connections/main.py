@@ -72,19 +72,18 @@ def certify(connection_id: str):
     rules = generate_contract(connection_id)
     contract_id = save_contract(connection_id, rules)
 
-    from platform.connections.manager import get_connection
-    conn = get_connection(connection_id)
     cards = {"a": {}, "b": {}}
     test_cases = generate_test_cases(rules, cards)
 
-    from platform.connections.manager import _db_execute as mgr_execute
+    from platform.connections.manager import _db_fetchone as mgr_fetchone
     import json
-    mgr_execute(
+    suite_row = mgr_fetchone(
         "INSERT INTO test_suites (connection_id, test_cases, categories, expected_outcomes) VALUES (%s, %s, %s, %s) RETURNING suite_id",
         (connection_id, json.dumps(test_cases), [], json.dumps([]))
     )
+    suite_id = str(suite_row[0])
 
-    outcome = run_certification(connection_id, contract_id, test_cases)
+    outcome = run_certification(connection_id, suite_id, test_cases)
     if outcome == "pass":
         from platform.connections.manager import _db_execute
         _db_execute("UPDATE connections SET status = 'certified', updated_at = NOW() WHERE connection_id = %s", (connection_id,))
