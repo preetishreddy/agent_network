@@ -74,3 +74,21 @@ def test_save_agent_card_excludes_negotiating_positions(mock_psycopg2):
     assert "negotiating_positions" not in agent_card
     assert agent_card["company"]["name"] == "AcmeCo"
     assert len(agent_card["capabilities"]) == 2
+
+@patch("platform.onboarding.db.psycopg2")
+def test_save_agent_card_persists_negotiating_positions(mock_psycopg2):
+    mock_conn = MagicMock()
+    mock_cursor = MagicMock()
+    mock_psycopg2.connect.return_value = mock_conn
+    mock_conn.__enter__ = MagicMock(return_value=mock_conn)
+    mock_conn.__exit__ = MagicMock(return_value=False)
+    mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cursor)
+    mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+    mock_cursor.fetchone.return_value = ("generated-uuid-123",)
+
+    save_agent_card(SAMPLE_EXTRACTED)
+
+    sql, params = mock_cursor.execute.call_args[0]
+    assert "negotiating_positions" in sql
+    neg_pos = json.loads(params[4])
+    assert "order_quoting" in neg_pos

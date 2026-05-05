@@ -21,7 +21,7 @@ def save_agent_card(extracted: dict) -> str:
             "name": extracted["agent_name"],
             "description": extracted["agent_purpose"],
             "endpoint": extracted["agent_endpoint"],
-            "model": "gemini-2.0-flash-001"
+            "model": "gemini-2.5-flash"
         },
         "capabilities": extracted["capabilities"],
         "preferences": extracted["preferences"]
@@ -33,15 +33,17 @@ def save_agent_card(extracted: dict) -> str:
     }
 
     sql = """
-        INSERT INTO companies (profile, agent_card_json, schema, agent_endpoint, onboarding_status)
-        VALUES (%s, %s, %s, %s, 'confirmed')
+        INSERT INTO companies
+            (profile, agent_card_json, schema, agent_endpoint, onboarding_status, negotiating_positions)
+        VALUES (%s, %s, %s, %s, 'confirmed', %s)
         RETURNING company_id
     """
     params = (
         json.dumps(profile),
         json.dumps(agent_card),
         json.dumps({}),
-        extracted["agent_endpoint"]
+        extracted["agent_endpoint"],
+        json.dumps(extracted.get("negotiating_positions", {}))
     )
 
     with psycopg2.connect(**_CONN) as conn:
