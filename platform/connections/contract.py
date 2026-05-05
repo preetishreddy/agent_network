@@ -12,6 +12,9 @@ _CONN = {
     "sslmode": "require"
 }
 
+# Initialize vertexai at module level
+vertexai.init(project="agent-network-495215", location="us-central1")
+
 _VALID_OPERATORS = {">", "<", ">=", "<=", "==", "!="}
 _VALID_TRIGGERS = {"escalate", "block"}
 _REQUIRED_RULE_FIELDS = {"action", "check", "operator", "value", "trigger"}
@@ -56,7 +59,6 @@ def _db_fetchall(sql: str, params: tuple = ()):
 
 
 def _call_gemini(prompt: str) -> str:
-    vertexai.init(project="agent-network-495215", location="us-central1")
     model = GenerativeModel(
         model_name="gemini-2.5-flash",
         generation_config=GenerationConfig(response_mime_type="application/json")
@@ -66,6 +68,8 @@ def _call_gemini(prompt: str) -> str:
 
 
 def validate_rules(rules: list[dict]) -> bool:
+    if not rules:
+        return False
     for rule in rules:
         if not _REQUIRED_RULE_FIELDS.issubset(rule.keys()):
             return False
@@ -92,16 +96,21 @@ def generate_contract(connection_id: str) -> list[dict]:
         raise ValueError(f"Connection {connection_id} not found")
 
     row = rows[0]
-    agreed_scope = json.loads(row[4]) if row[4] else {}
-    pos_a = json.loads(row[5]) if row[5] else {}
-    pos_b = json.loads(row[6]) if row[6] else {}
-    card_a = json.loads(row[7]) if row[7] else {}
-    card_b = json.loads(row[8]) if row[8] else {}
+    agreed_scope = row[4] if row[4] else {}
+    pos_a = row[5] if row[5] else {}
+    pos_b = row[6] if row[6] else {}
+    card_a = row[7] if row[7] else {}
+    card_b = row[8] if row[8] else {}
 
     resolved = agreed_scope.get("resolved_positions", {})
     merged_positions = {}
     for cap in set(pos_a.keys()) | set(pos_b.keys()):
-        merged_positions[cap] = resolved.get(cap) or pos_a.get(cap) or pos_b.get(cap)
+        if cap in resolved:
+            merged_positions[cap] = resolved[cap]
+        elif cap in pos_a:
+            merged_positions[cap] = pos_a[cap]
+        else:
+            merged_positions[cap] = pos_b[cap]
 
     prompt = _CONTRACT_PROMPT.format(
         card_a=json.dumps(card_a, indent=2),

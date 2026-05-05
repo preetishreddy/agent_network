@@ -35,6 +35,10 @@ def test_validate_rules_rejects_unknown_trigger():
     assert validate_rules(bad) is False
 
 
+def test_validate_rules_rejects_empty_list():
+    assert validate_rules([]) is False
+
+
 @patch("platform.connections.contract.psycopg2")
 @patch("platform.connections.contract._call_gemini")
 def test_generate_contract_calls_gemini_and_validates(mock_gemini, mock_psycopg2):
@@ -46,11 +50,11 @@ def test_generate_contract_calls_gemini_and_validates(mock_gemini, mock_psycopg2
     mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cursor)
     mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
     mock_cursor.fetchall.return_value = [
-        ("conn-001", "company-a", "company-b", "contracting", json.dumps({}),
-         json.dumps({"order_quoting": {"threshold": "$50,000", "exclusions": None}}),
-         json.dumps({"order_quoting": {"threshold": "$50,000", "exclusions": None}}),
-         json.dumps({"capabilities": []}),
-         json.dumps({"capabilities": []}))
+        ("conn-001", "company-a", "company-b", "contracting", {},
+         {"order_quoting": {"threshold": "$50,000", "exclusions": None}},
+         {"order_quoting": {"threshold": "$50,000", "exclusions": None}},
+         {"capabilities": []},
+         {"capabilities": []})
     ]
     mock_gemini.return_value = json.dumps(VALID_RULES)
 
