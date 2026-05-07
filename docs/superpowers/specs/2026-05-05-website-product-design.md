@@ -125,26 +125,24 @@ Two sections:
 
 Shown after both sides accept an invite. Three sequential stages displayed on one page, each unlocking after the previous completes.
 
-### Stage 1 — Negotiation
-- Each company sees ONLY their own positions — the other side's positions are never revealed
-- The platform acts as a neutral intermediary: it detects conflicts internally and asks each side to agree on a shared value without exposing what the other side asked for
-- Each conflict shown as: "Your position on `approve_order` threshold is $10,000. Both parties must agree on a shared threshold to proceed. What threshold do you agree to?"
-- For each conflict: a resolve input where the human submits their agreed value
-- If both sides' submitted values are compatible, the conflict resolves automatically
-- If still incompatible, the platform flags it and asks again — no numbers from the other side are shown
-- "Submit resolutions" button — both sides must resolve all conflicts before Stage 2 unlocks
+### Stage 1 — Contract Card Review
+- The platform identifies **Mismatches** between both sides' independent policies.
+- **The Core Rule:** If policies do not align (e.g., Company A's agent is autonomous up to $10k, but Company B's only accepts $5k), the connection is automatically configured to **Escalate to Human** for all messages in that range.
+- Users review the resulting **Contract Card** — a summary of what will flow autonomously and what will be held for human review.
+- No negotiation or alignment choices are required; the platform enforces the "safety first" default of human-in-the-loop for any unaligned boundaries.
+- "Confirm Contract Card" button moves to Stage 2.
 
 ### Stage 2 — Certification
-- Triggered automatically once conflicts are resolved
+- Triggered automatically once alignment is confirmed.
 - Live pipeline view:
   ```
   Generating contract rules...        ✓
   Generating test cases (12)...       ✓
   Running tests...          [========= ] 10/12
   ```
-- Each test row shows: description, expected outcome, actual outcome, pass/fail
+- Each test row shows: description, expected outcome (FORWARD if aligned, ESCALATE if maintained/mismatched), actual outcome, pass/fail.
 - On completion, pipeline collapses into a summary card: "12/12 tests passed. Connection certified."
-- If any tests fail: failure details shown, "Retry certification" button
+- If any tests fail: failure details shown, "Retry certification" button.
 
 ### Stage 3 — Capability Contract
 - The agreed bilateral rules, shown after certification passes

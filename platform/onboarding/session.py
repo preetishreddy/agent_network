@@ -1,39 +1,64 @@
 import uuid
-from google.cloud import firestore
-
-COLLECTION = "onboarding_sessions"
-
-def _client():
-    return firestore.Client(project="agent-network-495215")
+import json
+from platform.shared.db_local import get_db
 
 def create_session() -> str:
     session_id = str(uuid.uuid4())
-    doc = {
-        "session_id": session_id,
-        "phase": "INTRO",
-        "history": [],
-        "extracted": {
-            "company_name": None,
-            "industry": None,
-            "agent_name": None,
-            "agent_purpose": None,
-            "agent_endpoint": None,
-            "capabilities": [],
-            "preferences": {
-                "data_retention_mode": "full_logging",
-                "escalation_contact": None
-            },
-            "negotiating_positions": {}
-        }
+    extracted = {
+        "company_name": None,
+        "industry": None,
+        "agent_name": None,
+        "agent_purpose": None,
+        "agent_endpoint": None,
+        "capabilities": [],
+        "preferences": {
+            "data_retention_mode": "full_logging",
+            "escalation_contact": None
+        },
+        "negotiating_positions": {}
     }
-    _client().collection(COLLECTION).document(session_id).set(doc)
+    
+    conn = get_db()
+    with conn:
+        conn.execute(
+            "INSERT INTO onboarding_sessions (session_id, phase, history, extracted, current_capability_index) VALUES (?, ?, ?, ?, ?)",
+            (session_id, "INTRO", json.dumps([]), json.dumps(extracted), 0)
+        )
+    conn.close()
     return session_id
 
 def get_session(session_id: str) -> dict:
-    doc = _client().collection(COLLECTION).document(session_id).get()
-    if not doc.exists:
+    conn = get_db()
+    row = conn.execute("SELECT * FROM onboarding_sessions WHERE session_id = ?", (session_id,)).fetchone()
+    conn.close()
+    
+    if not row:
         raise ValueError(f"Session not found: {session_id}")
-    return doc.to_dict()
+    
+    return {
+        "session_id": row["session_id"],
+        "phase": row["phase"],
+        "history": json.loads(row["history"]),
+        "extracted": json.loads(row["extracted"]),
+        "current_capability_index": row["current_capability_index"]
+    }
 
 def update_session(session_id: str, **fields) -> None:
-    _client().collection(COLLECTION).document(session_id).update(fields)
+    conn = get_db()
+    
+    # Prepare update query
+    updates = []
+    params = []
+    for k, v in fields.items():
+        updates.append(f"{k} = ?")
+        if isinstance(v, (dict, list)):
+            params.append(json.dumps(v))
+        else:
+            params.append(v)
+    
+    params.append(session_id)
+    sql = f"UPDATE onboarding_sessions SET {', '.join(updates)}, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?"
+    
+    with conn:
+        conn.execute(sql, tuple(params))
+    conn.close()

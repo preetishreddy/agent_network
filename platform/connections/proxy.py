@@ -1,19 +1,9 @@
+from platform.shared.db_local import get_db, log_trace_local as log_trace
 import json
 import os
-import psycopg2
 import vertexai
 from vertexai.generative_models import GenerativeModel, GenerationConfig
 from platform.connections.escalation import create_escalation
-
-_CONN = {
-    "host": "104.198.138.58",
-    "user": "postgres",
-    "password": os.environ.get("DB_PASSWORD", ""),
-    "dbname": "agent_network",
-    "sslmode": "require"
-}
-
-vertexai.init(project="agent-network-495215", location="us-central1")
 
 _EXTRACT_PROMPT = """Extract the action and parameters from this agent message.
 
@@ -37,19 +27,19 @@ Return ONLY valid JSON:
 {{"violated": true/false, "rule_index": <index of first violated rule or null>, "reason": "<explanation or null>"}}
 """
 
-
 def _db_fetchone(sql: str, params: tuple = ()):
-    with psycopg2.connect(**_CONN) as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql, params)
-            return cur.fetchone()
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute(sql.replace("%s", "?"), params)
+    row = cur.fetchone()
+    conn.close()
+    return row
 
-
-# used by process_message (Task 10)
 def _db_execute(sql: str, params: tuple = ()):
-    with psycopg2.connect(**_CONN) as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql, params)
+    conn = get_db()
+    with conn:
+        conn.execute(sql.replace("%s", "?"), params)
+    conn.close()
 
 
 def _call_gemini_extract(payload: str) -> dict:
@@ -141,7 +131,7 @@ def resolve_envelope(envelope: dict, payload: str) -> dict:
 
 def check_layer1(sender_company_id: str, envelope: dict) -> dict | None:
     row = _db_fetchone(
-        "SELECT schema FROM companies WHERE company_id = %s",
+        "SELECT schema FROM companies WHERE company_id = ?",
         (sender_company_id,)
     )
     if not row or not row[0]:
@@ -168,7 +158,7 @@ def check_layer1(sender_company_id: str, envelope: dict) -> dict | None:
 
 def check_layer2_deterministic(connection_id: str, envelope: dict) -> dict | None:
     row = _db_fetchone(
-        "SELECT rules_json FROM capability_contracts WHERE connection_id = %s ORDER BY created_at DESC LIMIT 1",
+        "SELECT rules_json FROM capability_contracts WHERE connection_id = ? ORDER BY created_at DESC LIMIT 1",
         (connection_id,)
     )
     if not row or not row[0]:
@@ -189,7 +179,7 @@ def check_layer2_deterministic(connection_id: str, envelope: dict) -> dict | Non
 def check_layer2_deterministic_priority(connection_id: str, envelope: dict) -> tuple[str, dict] | tuple[None, None]:
     """Scan all matching rules, return (trigger, rule) with block taking priority over escalate."""
     row = _db_fetchone(
-        "SELECT rules_json FROM capability_contracts WHERE connection_id = %s ORDER BY created_at DESC LIMIT 1",
+        "SELECT rules_json FROM capability_contracts WHERE connection_id = ? ORDER BY created_at DESC LIMIT 1",
         (connection_id,)
     )
     if not row or not row[0]:
@@ -216,7 +206,7 @@ def check_layer2_deterministic_priority(connection_id: str, envelope: dict) -> t
 
 def check_layer2_semantic(connection_id: str, envelope: dict, payload: str) -> dict | None:
     row = _db_fetchone(
-        "SELECT rules_json FROM capability_contracts WHERE connection_id = %s ORDER BY created_at DESC LIMIT 1",
+        "SELECT rules_json FROM capability_contracts WHERE connection_id = ? ORDER BY created_at DESC LIMIT 1",
         (connection_id,)
     )
     if not row or not row[0]:
@@ -239,7 +229,7 @@ def check_layer2_semantic(connection_id: str, envelope: dict, payload: str) -> d
 
 def _log_security_event(connection_id: str, event_type: str, reasons: dict) -> None:
     _db_execute(
-        "INSERT INTO security_events (connection_id, event_type, reasons) VALUES (%s, %s, %s)",
+        "INSERT INTO security_events (connection_id, event_type, reasons) VALUES (?, ?, ?)",
         (connection_id, event_type, json.dumps(reasons))
     )
 
@@ -254,6 +244,8 @@ def _forward_message(endpoint: str, message: dict) -> dict:
     return {"response": response}
 
 
+from platform.shared.db import log_trace
+
 def process_message(message: dict) -> dict:
     connection_id = message["connection_id"]
     sender_company_id = message["sender_company_id"]
@@ -263,60 +255,89 @@ def process_message(message: dict) -> dict:
     row = _db_fetchone(
         """SELECT c.status, c.data_retention_mode, c.company_b_id, cb.agent_endpoint
            FROM connections c JOIN companies cb ON c.company_b_id = cb.company_id
-           WHERE c.connection_id = %s""",
+           WHERE c.connection_id = ?""",
         (connection_id,)
     )
+    
+    trace_payload = {
+        "original_message": message,
+        "resolved_envelope": envelope,
+        "evaluations": []
+    }
+
+    def _log_and_return(outcome, reason=None, rule=None, escalation_id=None):
+        trace_payload["outcome"] = outcome
+        trace_payload["final_reason"] = reason
+        trace_payload["trigger_rule"] = rule
+        trace_payload["escalation_id"] = escalation_id
+        log_trace("proxy_decision", "proxy", trace_payload, connection_id=connection_id, company_id=sender_company_id)
+        
+        res = {"outcome": outcome}
+        if reason: res["reason"] = reason
+        if rule: res["rule"] = rule
+        if escalation_id: res["escalation_id"] = escalation_id
+        return res
+
     if not row or row[0] != "active":
-        raise ValueError(f"Connection {connection_id} is not active")
+        return _log_and_return("block", "Connection not active")
 
     receiver_endpoint = row[3]
+    
+    # Layer 0: Contract Existence Check (Safe-by-Default)
+    contract_row = _db_fetchone(
+        "SELECT rules_json FROM capability_contracts WHERE connection_id = ? ORDER BY created_at DESC LIMIT 1",
+        (connection_id,)
+    )
+    if not contract_row or not contract_row[0]:
+        return _log_and_return("block", "Security Error: No signed Capability Contract found for this connection. All traffic blocked by default.")
 
     envelope = resolve_envelope(envelope, payload)
     action = envelope.get("action")
-
+    
     # Unknown action — block and escalate
-    contract_row = _db_fetchone(
-        "SELECT rules_json FROM capability_contracts WHERE connection_id = %s ORDER BY created_at DESC LIMIT 1",
-        (connection_id,)
-    )
-    if contract_row and contract_row[0]:
-        contract_rules = contract_row[0] if isinstance(contract_row[0], list) else json.loads(contract_row[0])
-        known_actions = {r["action"] for r in contract_rules}
-        if action not in known_actions:
-            esc_id = create_escalation(connection_id, sender_company_id, message, "out_of_scope",
-                                       {"action": action, "trigger": "block", "reason": "unknown action"})
-            _log_security_event(connection_id, "blocked_message", {"action": action, "reason": "out_of_scope"})
-            return {"outcome": "block", "escalation_id": esc_id, "reason": "Unknown action not in contract"}
+    contract_rules = contract_row[0] if isinstance(contract_row[0], list) else json.loads(contract_row[0])
+    known_actions = {r["action"] for r in contract_rules}
+    if action not in known_actions:
+        esc_id = create_escalation(connection_id, sender_company_id, message, "out_of_scope",
+                                   {"action": action, "trigger": "block", "reason": f"unknown action '{action}' not defined in contract"})
+        _log_security_event(connection_id, "blocked_message", {"action": action, "reason": "out_of_scope"})
+        return _log_and_return("block", f"Action '{action}' is not authorized in the current Capability Contract.", escalation_id=esc_id)
 
     # Layer 1: sender internal policies
     layer1_violation = check_layer1(sender_company_id, envelope)
+    trace_payload["evaluations"].append({"layer": 1, "violation": layer1_violation})
     if layer1_violation:
         _log_security_event(connection_id, "blocked_message", {"rule": layer1_violation})
-        return {"outcome": "block", "reason": "Internal policy violation", "rule": layer1_violation}
+        return _log_and_return("block", "Internal policy violation", rule=layer1_violation)
 
-    # Layer 2 deterministic — scan all rules, block takes priority over escalate
+    # Layer 2 deterministic
     l2_trigger, l2_rule = check_layer2_deterministic_priority(connection_id, envelope)
+    trace_payload["evaluations"].append({"layer": 2, "deterministic": True, "trigger": l2_trigger, "rule": l2_rule})
     if l2_trigger == "block":
         _log_security_event(connection_id, "blocked_message", {"rule": l2_rule})
-        return {"outcome": "block", "reason": "Contract exclusion violation", "rule": l2_rule}
+        return _log_and_return("block", "Contract exclusion violation", rule=l2_rule)
     if l2_trigger == "escalate":
         esc_id = create_escalation(connection_id, sender_company_id, message, "threshold_breach", l2_rule)
-        return {"outcome": "escalate", "escalation_id": esc_id}
+        return _log_and_return("escalate", escalation_id=esc_id)
 
     # Layer 2 semantic
     layer2_sem = check_layer2_semantic(connection_id, envelope, payload)
+    trace_payload["evaluations"].append({"layer": 2, "semantic": True, "rule": layer2_sem})
     if layer2_sem:
         if layer2_sem["trigger"] == "block":
             _log_security_event(connection_id, "blocked_message", {"rule": layer2_sem})
-            return {"outcome": "block", "reason": "Contract exclusion violation (semantic)", "rule": layer2_sem}
+            return _log_and_return("block", "Contract exclusion violation (semantic)", rule=layer2_sem)
         esc_id = create_escalation(connection_id, sender_company_id, message, "threshold_breach", layer2_sem)
-        return {"outcome": "escalate", "escalation_id": esc_id}
+        return _log_and_return("escalate", escalation_id=esc_id)
 
     # All checks passed — forward
     if message.get("dry_run"):
-        return {"outcome": "forward"}
+        return _log_and_return("forward")
     try:
         response = _forward_message(receiver_endpoint, message)
+        trace_payload["endpoint_response"] = response
     except Exception as exc:
-        response = {"error": str(exc), "note": "endpoint unreachable — message cleared by proxy"}
-    return {"outcome": "forward", "response": response}
+        response = {"error": str(exc), "note": "endpoint unreachable"}
+        trace_payload["endpoint_error"] = str(exc)
+        
+    return _log_and_return("forward")

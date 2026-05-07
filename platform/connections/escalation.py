@@ -1,52 +1,30 @@
+from platform.shared.db_local import get_db
 import json
 import os
+import uuid
 from datetime import datetime, timedelta, timezone
-import psycopg2
-from google.cloud import pubsub_v1
 
-_CONN = {
-    "host": "104.198.138.58",
-    "user": "postgres",
-    "password": os.environ.get("DB_PASSWORD", ""),
-    "dbname": "agent_network",
-    "sslmode": "require"
-}
-
-_PROJECT = "agent-network-495215"
-_ESCALATION_TOPIC = f"projects/{_PROJECT}/topics/agent-escalations"
 _TIMEOUT_HOURS = 24
 
-_publisher = None
-
-
-def _get_publisher():
-    global _publisher
-    if _publisher is None:
-        _publisher = pubsub_v1.PublisherClient()
-    return _publisher
-
-
-def _publish_escalation(escalation_id: str, summary: str) -> None:
-    publisher = _get_publisher()
-    data = json.dumps({"escalation_id": escalation_id, "summary": summary}).encode()
-    publisher.publish(_ESCALATION_TOPIC, data)
-
-
 def _db_execute(sql: str, params: tuple = (), fetch: bool = False, check_rowcount: bool = False):
-    with psycopg2.connect(**_CONN) as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql, params)
-            if check_rowcount and cur.rowcount == 0:
-                raise ValueError("No rows affected")
-            if fetch:
-                return cur.fetchone()
+    conn = get_db()
+    with conn:
+        cur = conn.cursor()
+        cur.execute(sql.replace("%s", "?").replace("NOW()", "CURRENT_TIMESTAMP"), params)
+        if check_rowcount and cur.rowcount == 0:
+            raise ValueError("No rows affected")
+        if fetch:
+            return cur.fetchone()
+    conn.close()
 
 
 def _db_fetchone(sql: str, params: tuple = ()):
-    with psycopg2.connect(**_CONN) as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql, params)
-            return cur.fetchone()
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute(sql.replace("%s", "?").replace("NOW()", "CURRENT_TIMESTAMP"), params)
+    row = cur.fetchone()
+    conn.close()
+    return row
 
 
 def create_escalation(
@@ -56,17 +34,18 @@ def create_escalation(
     trigger_reason: str,
     triggered_rule: dict
 ) -> str:
-    expires_at = datetime.now(timezone.utc) + timedelta(hours=_TIMEOUT_HOURS)
+    escalation_id = str(uuid.uuid4())
+    expires_at = (datetime.now(timezone.utc) + timedelta(hours=_TIMEOUT_HOURS)).isoformat()
     action = message.get("envelope", {}).get("action", "unknown")
     summary = f"Message requires human approval: action '{action}' triggered rule '{triggered_rule.get('trigger')}' on {triggered_rule.get('check')}"
 
     sql = """
         INSERT INTO escalations
-            (connection_id, sender_company_id, message_json, trigger_reason, triggered_rule, status, expires_at)
-        VALUES (%s, %s, %s, %s, %s, 'pending', %s)
-        RETURNING escalation_id
+            (escalation_id, connection_id, sender_company_id, message_json, trigger_reason, triggered_rule, status, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
     """
     params = (
+        escalation_id,
         connection_id,
         sender_company_id,
         json.dumps(message),
@@ -74,10 +53,9 @@ def create_escalation(
         json.dumps(triggered_rule),
         expires_at
     )
-    row = _db_execute(sql, params, fetch=True)
-    escalation_id = str(row[0])
+    _db_execute(sql, params)
 
-    _publish_escalation(escalation_id, summary)
+    print(f"ESCALATION CREATED: {escalation_id} - {summary}")
     return escalation_id
 
 
@@ -85,7 +63,7 @@ def get_escalation(escalation_id: str) -> dict:
     sql = """
         SELECT escalation_id, connection_id, sender_company_id,
                message_json, triggered_rule, trigger_reason, status
-        FROM escalations WHERE escalation_id = %s
+        FROM escalations WHERE escalation_id = ?
     """
     row = _db_fetchone(sql, (escalation_id,))
     if not row:
@@ -105,17 +83,17 @@ def _resolve(escalation_id: str, status: str, response: str, message_json: dict 
     if message_json is not None:
         sql = """
             UPDATE escalations
-            SET status = %s, response = %s,
-                message_json = %s, resolution_time = NOW() - created_at
-            WHERE escalation_id = %s AND status = 'pending'
+            SET status = ?, response = ?,
+                message_json = ?, created_at = CURRENT_TIMESTAMP
+            WHERE escalation_id = ? AND status = 'pending'
         """
         _db_execute(sql, (status, response, json.dumps(message_json), escalation_id), check_rowcount=True)
     else:
         sql = """
             UPDATE escalations
-            SET status = %s, response = %s,
-                resolution_time = NOW() - created_at
-            WHERE escalation_id = %s AND status = 'pending'
+            SET status = ?, response = ?,
+                created_at = CURRENT_TIMESTAMP
+            WHERE escalation_id = ? AND status = 'pending'
         """
         _db_execute(sql, (status, response, escalation_id), check_rowcount=True)
 

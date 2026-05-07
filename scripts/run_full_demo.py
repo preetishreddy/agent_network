@@ -288,7 +288,7 @@ def run_connections_demo(walmart_id: str, acmeco_id: str):
     hr("Step 5: AI generates bilateral contract + runs certification")
     print("  Calling Gemini to generate contract rules and test cases...")
     print("  (This takes 30-90 seconds)\n")
-    r = httpx.post(f"{CONNECTIONS_BASE}/connections/{connection_id}/certify", timeout=180)
+    r = httpx.post(f"{CONNECTIONS_BASE}/connections/{connection_id}/certify", timeout=600)
     r.raise_for_status()
     result = r.json()
     print(f"  Contract ID:            {result['contract_id']}")

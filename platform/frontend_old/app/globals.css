@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+@theme {
+  --color-background: #000000;
+  --color-foreground: #ffffff;
+  
+  --color-brand-50: #f5f7ff;
+  --color-brand-100: #ebf0fe;
+  --color-brand-200: #ced9fd;
+  --color-brand-300: #a2b5fb;
+  --color-brand-400: #6e89f8;
+  --color-brand-500: #445ef3;
+  --color-brand-600: #3b52df;
+  --color-brand-700: #242ecc;
+  --color-brand-800: #2329a5;
+  --color-brand-900: #212883;
+  --color-brand-950: #181a4d;
+
+  --color-slate-950: #000000;
+  --color-slate-900: #0a0a0a;
+  --color-slate-800: #121212;
+  --color-slate-700: #1a1a1a;
+  --color-slate-600: #262626;
+  
+  --sidebar-background: #000000;
+  --border: #141414;
+}
+
+@layer base {
+  * {
+    @apply border-white/5;
+  }
+  body {
+    @apply bg-black text-white antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+@layer components {
+  .dovetail-grid {
+    background-size: 40px 40px;
+    background-image: linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+                      linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  }
+
+  .dovetail-card {
+    @apply bg-white/[0.03] border border-white/[0.08] rounded-2xl backdrop-blur-3xl transition-all duration-500;
+  }
+
+  .dovetail-button-primary {
+    @apply bg-white text-black px-6 py-2.5 rounded-full font-black text-xs uppercase tracking-widest hover:bg-gray-200 active:scale-95 transition-all shadow-[0_0_30px_rgba(255,255,255,0.1)];
+  }
+
+  .dovetail-button-secondary {
+    @apply bg-white/5 text-white border border-white/10 px-6 py-2.5 rounded-full font-black text-xs uppercase tracking-widest hover:bg-white/10 active:scale-95 transition-all;
+  }
+
+  .dovetail-input {
+    @apply w-full px-5 py-3.5 bg-white/5 border border-white/10 rounded-2xl focus:outline-none focus:ring-4 focus:ring-brand-500/10 focus:border-brand-500/50 text-white placeholder:text-white/20 transition-all text-sm;
+  }
+}
+
+/* Animations */
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}

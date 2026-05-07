@@ -1,39 +1,36 @@
+from platform.shared.db_local import get_db
 import json
 import os
 import uuid
 from datetime import datetime, timezone
-import psycopg2
 from platform.connections.contract import validate_rules
-
-_CONN = {
-    "host": "104.198.138.58",
-    "user": "postgres",
-    "password": os.environ.get("DB_PASSWORD", ""),
-    "dbname": "agent_network",
-    "sslmode": "require"
-}
 
 _REPEAT_THRESHOLD = 3
 
 
 def _db_execute(sql: str, params: tuple = ()):
-    with psycopg2.connect(**_CONN) as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql, params)
+    conn = get_db()
+    with conn:
+        conn.execute(sql.replace("%s", "?").replace("NOW()", "CURRENT_TIMESTAMP"), params)
+    conn.close()
 
 
 def _db_fetchone(sql: str, params: tuple = ()):
-    with psycopg2.connect(**_CONN) as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql, params)
-            return cur.fetchone()
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute(sql.replace("%s", "?").replace("NOW()", "CURRENT_TIMESTAMP"), params)
+    row = cur.fetchone()
+    conn.close()
+    return row
 
 
 def _db_fetchall(sql: str, params: tuple = ()):
-    with psycopg2.connect(**_CONN) as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql, params)
-            return cur.fetchall()
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute(sql.replace("%s", "?").replace("NOW()", "CURRENT_TIMESTAMP"), params)
+    rows = cur.fetchall()
+    conn.close()
+    return rows
 
 
 def _parse(value):
